@@ -53,10 +53,10 @@ let pointsCollection = null;
 let shopBalCollection = null;
 
 async function getCollections() {
-    if (pointsCollection && shopBalCollection) return { pointsCollection, shopBalCollection };
+    if (pointsCollection && shopBalCollection && dbInstance) return { pointsCollection, shopBalCollection };
     try {
         if (!dbInstance) {
-            await mongoClient.connect();
+            await mongoClient.connect().catch(() => {});
             dbInstance = mongoClient.db('coastal_cart');
             console.log('Connected successfully to MongoDB Atlas!');
         }
@@ -64,7 +64,10 @@ async function getCollections() {
         shopBalCollection = dbInstance.collection('shop_balance');
         return { pointsCollection, shopBalCollection };
     } catch (err) {
-        console.error('MongoDB connection error:', err);
+        console.error('MongoDB connection error, retrying...', err);
+        dbInstance = null;
+        pointsCollection = null;
+        shopBalCollection = null;
         throw new Error('Database not connected');
     }
 }
@@ -79,7 +82,7 @@ async function getUserPoints(userId) {
 async function addPoints(userId, amount) {
     const { pointsCollection } = await getCollections();
     const current = await getUserPoints(userId);
-    const newTotal = current + amount;
+    const newTotal = Math.max(0, current + amount); // Prevent negative points
     await pointsCollection.updateOne(
         { user_id: userId },
         { $set: { points: newTotal } },
@@ -304,6 +307,28 @@ const commands = [
         .addNumberOption(option =>
             option.setName('amount')
                 .setDescription('The amount to add or remove')
+                .setRequired(true)
+        ),
+    new SlashCommandBuilder()
+        .setName('add-points')
+        .setDescription('Add or remove points from a reseller (Staff Only)')
+        .addUserOption(option =>
+            option.setName('buyer')
+                .setDescription('The reseller to update points for')
+                .setRequired(true)
+        )
+        .addStringOption(option =>
+            option.setName('action')
+                .setDescription('Choose whether to add or remove points')
+                .setRequired(true)
+                .addChoices(
+                    { name: 'Add', value: 'add' },
+                    { name: 'Remove', value: 'remove' }
+                )
+        )
+        .addNumberOption(option =>
+            option.setName('amount')
+                .setDescription('The number of points to add or remove')
                 .setRequired(true)
         )
 ].map(cmd => cmd.toJSON());
@@ -557,6 +582,26 @@ async function handleAddBalCommand(interaction) {
     await interaction.reply({ embeds: [embed], ephemeral: true });
 }
 
+async function handleAddPointsCommand(interaction) {
+    if (!interaction.member.roles.cache.has(STAFF_ROLE_ID)) {
+        return interaction.reply({ content: 'You do not have permission to use this command.', ephemeral: true });
+    }
+
+    const targetUser = interaction.options.getUser('buyer');
+    const actionType = interaction.options.getString('action'); // 'add' or 'remove'
+    const amount = interaction.options.getNumber('amount');
+
+    const modifier = actionType === 'add' ? amount : -amount;
+    const newTotalPoints = await addPoints(targetUser.id, modifier);
+
+    const embed = new EmbedBuilder()
+        .setColor(PASTEL_BLUE)
+        .setDescription(`\` success \` : Successfully ${actionType === 'add' ? 'added' : 'removed'} ${amount} point(s) ${actionType === 'add' ? 'to' : 'from'} ${targetUser}.\n\` new total \` : **${newTotalPoints} points**`)
+        .setFooter({ text: getGMT8Timestamp() });
+
+    await interaction.reply({ embeds: [embed], ephemeral: true });
+}
+
 async function handleIncentivesModal(interaction) {
     const itemBought = interaction.fields.getTextInputValue('item_bought');
     const pricePaid = interaction.fields.getTextInputValue('price_paid');
@@ -620,6 +665,8 @@ client.on('interactionCreate', async (interaction) => {
                 return handleShopBalCommand(interaction);
             case 'add-bal':
                 return handleAddBalCommand(interaction);
+            case 'add-points':
+                return handleAddPointsCommand(interaction);
         }
     }
 
