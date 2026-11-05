@@ -199,34 +199,30 @@ cron.schedule('0 0 1 * *', async () => {
 
 // Layouts for /status command
 const OPEN_LAYOUT = `_ _
-#         [𝓒oastal  𝓒art](https://.gg/coastalcart) : ( open ) ༄
--# _ _    <@&1533372358755221566>    will be here to assist you !
-~~                                                                                                  ~~
-                   <@&1507222001972940861>    𝓢hop      𝓔ssentials    :
-                   
-         <:hearty:1554781762813558804>    kindly read our shop [rules](https://discord.com/channels/1507214174084927498/1507219714131365898) always
-         <:hearty:1554781762813558804>    always __ask__ before creating a ticket
-         <:hearty:1554781762813558804>    always vouch your items for warranty!
-         <:hearty:1554781762813558804>    rude & rush buyers will not be entertained
-~~                                                                                                  ~~
-          <:zz_blueheart3:1555584821529546752>     **[ticket booth](https://discord.com/channels/1507214174084927498/1507271610837762170) **    ꕀ    to purchase
-          <:zz_blueheart3:1555584821529546752>    ** [vouch items](https://discord.com/channels/1507214174084927498/1507271897962778706)**    ꕀ    for warranty
-_ _`;
+     <:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666> 
+        
+        *** shoppe  ιs  now  open ***  <:013:1567871239828013056> 
+-# _ _          reαdy to process ur orders !
+
+    <:026:1567871727222923274>  αll  ordιes  wιll  be  proccessed  wtd 
+    <:026:1567871727222923274>  don't ƒorget to vouch wιthιin  12  hrs 
+    <:026:1567871727222923274>  reαd αnd understαnd our rules  pls !
+    <:026:1567871727222923274>  tιckettes open for todαy. thank u sm
+~~                                                                                    ~~     
+> -# _ _     <@&1507222001972940861>     <:010:1567870609118199869>     <#1507271610837762170>`;
 
 const CLOSED_LAYOUT = `_ _
-#      [𝓒oastal  𝓒art](https://.gg/coastalcart) : ( closed ) ༄
--# _ _    <@&1533372358755221566>    will serve you tomorrow !
-~~                                                                                                  ~~
-                  <@&1507222001972940861>    𝓢hop      𝓔ssentials    :
-                  
-         <:hearty:1554781762813558804>    kindly read our shop [rules](https://discord.com/channels/1507214174084927498/1507219714131365898) always
-         <:hearty:1554781762813558804>    always __ask__ before creating a ticket
-         <:hearty:1554781762813558804>    always vouch your items for warranty!
-         <:hearty:1554781762813558804>    rude & rush buyers will not be entertained
-~~                                                                                                  ~~
-          <:zz_blueheart3:1555584821529546752>     **[ticket booth](https://discord.com/channels/1507214174084927498/1507271610837762170) **    ꕀ    to purchase
-          <:zz_blueheart3:1555584821529546752>    ** [vouch items](https://discord.com/channels/1507214174084927498/1507271897962778706)**    ꕀ    for warranty
-_ _`;
+     <:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666> 
+        
+        *** shoppe ιs now closed ***  <:019:1567871485643595897>
+-# _ _           tιme to rest wιth the wαves !
+
+    <:026:1567871727222923274>  αll ordιes wιll be proccessed tmrw
+    <:026:1567871727222923274>  don't ƒorget to vouch wιthιin 12 hrs 
+    <:026:1567871727222923274>  reαd αnd understαnd our rules pls!
+    <:026:1567871727222923274>  tιckettes open for those who'll waιt
+~~                                                                                    ~~     
+> -# _ _     <@&1507222001972940861>     <:010:1567870609118199869>     <#1507271610837762170>`;
 
 // -------------------------------------------------------------
 // 4. DISCORD CLIENT & SLASH COMMAND REGISTRATION
