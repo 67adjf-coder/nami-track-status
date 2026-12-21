@@ -1,16 +1,15 @@
-const { 
-    Client, 
-    GatewayIntentBits, 
-    SlashCommandBuilder, 
-    REST, 
-    Routes, 
-    EmbedBuilder, 
-    ModalBuilder, 
-    TextInputBuilder, 
-    TextInputStyle, 
+const {
+    Client,
+    GatewayIntentBits,
+    MessageFlags,
+    SlashCommandBuilder,
+    REST,
+    Routes,
+    EmbedBuilder,
+    ModalBuilder,
+    TextInputBuilder,
+    TextInputStyle,
     ActionRowBuilder,
-    ButtonBuilder,
-    ButtonStyle,
     ActivityType
 } = require('discord.js');
 const { MongoClient, ServerApiVersion } = require('mongodb');
@@ -33,7 +32,7 @@ app.listen(PORT, '0.0.0.0', () => {
 });
 
 // -------------------------------------------------------------
-// 2. MONGODB ATLAS DATABASE SETUP (BULLETPROOF CONNECTION)
+// 2. MONGODB ATLAS DATABASE SETUP & HELPERS
 // -------------------------------------------------------------
 const uri = process.env.MONGODB_URI;
 if (!uri) {
@@ -53,7 +52,9 @@ let pointsCollection = null;
 let shopBalCollection = null;
 
 async function getCollections() {
-    if (pointsCollection && shopBalCollection && dbInstance) return { pointsCollection, shopBalCollection };
+    if (pointsCollection && shopBalCollection && dbInstance) {
+        return { pointsCollection, shopBalCollection };
+    }
     try {
         if (!dbInstance) {
             await mongoClient.connect().catch(() => {});
@@ -72,7 +73,6 @@ async function getCollections() {
     }
 }
 
-// Database Helper Functions for Points
 async function getUserPoints(userId) {
     const { pointsCollection } = await getCollections();
     const user = await pointsCollection.findOne({ user_id: userId });
@@ -82,7 +82,18 @@ async function getUserPoints(userId) {
 async function addPoints(userId, amount) {
     const { pointsCollection } = await getCollections();
     const current = await getUserPoints(userId);
-    const newTotal = Math.max(0, current + amount); // Prevent negative points
+    const newTotal = Math.max(0, current + amount);
+    await pointsCollection.updateOne(
+        { user_id: userId },
+        { $set: { points: newTotal } },
+        { upsert: true }
+    );
+    return newTotal;
+}
+
+async function setPoints(userId, amount) {
+    const { pointsCollection } = await getCollections();
+    const newTotal = Math.max(0, amount);
     await pointsCollection.updateOne(
         { user_id: userId },
         { $set: { points: newTotal } },
@@ -109,33 +120,16 @@ async function getTopPoints(limit = 10) {
         .toArray();
 }
 
-// Database Helper Functions for Shop Balance
-async function getShopBalance(userId) {
-    const { shopBalCollection } = await getCollections();
-    const user = await shopBalCollection.findOne({ user_id: userId });
-    return user ? user.balance : 0;
-}
-
-async function updateShopBalance(userId, amount) {
-    const { shopBalCollection } = await getCollections();
-    const current = await getShopBalance(userId);
-    const newTotal = Math.max(0, current + amount); // Prevent negative balance
-    await shopBalCollection.updateOne(
-        { user_id: userId },
-        { $set: { balance: newTotal } },
-        { upsert: true }
-    );
-    return newTotal;
-}
-
 // -------------------------------------------------------------
-// 3. CONSTANTS & CONFIGURATION
+// 3. CONSTANTS & SHARED UTILITIES
 // -------------------------------------------------------------
 const PASTEL_BLUE = 0xAEC6CF;
 const RS_ROLE_ID = '1522171090888163328';
 const STAFF_ROLE_ID = '1533372358755221566';
-const TARGET_CHANNEL_ID = '1555770267706466364'; // Public/Main incentives channel
-const LOG_CHANNEL_ID = '1559515311034601512';    // Private secondary log channel
+const TARGET_CHANNEL_ID = '1555770267706466364';
+const LOG_CHANNEL_ID = '1559515311034601512';
+const WARNING_CHANNEL_ID = '1567889773413269546';
+const WARN_ROLE_ID = '1557329338943283240';
 
 function getGMT8Timestamp() {
     return new Date().toLocaleString('en-US', {
@@ -150,101 +144,238 @@ function getGMT8Timestamp() {
     }) + ' (GMT+8)';
 }
 
-function calculatePoints(priceText, vouchLinkText) {
-    const match = priceText.replace(/,/g, '').match(/\d+(\.\d+)?/);
-    const price = match ? parseFloat(match[0]) : 0;
-    
-    let basePoints = 0;
-    if (price >= 0 && price <= 51) basePoints = 1;
-    else if (price >= 52 && price <= 199) basePoints = 2;
-    else if (price >= 200 && price <= 299) basePoints = 5;
-    else if (price >= 300 && price <= 458) basePoints = 8;
-    else if (price >= 459) basePoints = 10;
-
-    const hasVouch = vouchLinkText && vouchLinkText.trim().length > 0 && vouchLinkText.trim().toLowerCase() !== 'none';
-    const totalAdded = basePoints + (hasVouch ? 1 : 0);
-
-    return { totalAdded, hasVouch, basePoints };
+function hasStaffRole(interaction) {
+    return Boolean(interaction.member?.roles?.cache?.has(STAFF_ROLE_ID));
 }
 
-// Monthly auto-reset on the 1st day of every month at midnight GMT+8 with history backup
-cron.schedule('0 0 1 * *', async () => {
-    console.log('Resetting all points for the new month...');
-    try {
-        const topUsers = await getTopPoints(10);
-        const rankNumbers = ['❶', '❷', '❸', '❹', '❺', '❻', '❼', '❽', '❾', '❿'];
-        
-        let summaryText = topUsers.length > 0 
-            ? topUsers.map((r, i) => `${rankNumbers[i] || `#${i+1}`} <@${r.user_id}> **wιth:** ${r.points}`).join('\n')
-            : 'No points recorded this month.';
-
-        const logChannel = await client.channels.fetch(LOG_CHANNEL_ID).catch(() => null);
-        if (logChannel) {
-            const summaryEmbed = new EmbedBuilder()
-                .setColor(PASTEL_BLUE)
-                .setTitle('📊 Monthly Reseller Points Wrap-Up & Reset')
-                .setDescription(`The monthly points leaderboard has been reset for the new month.\n\n**Final Standings:**\n${summaryText}`)
-                .setFooter({ text: getGMT8Timestamp() });
-            
-            await logChannel.send({ embeds: [summaryEmbed] });
-        }
-
-        await resetAllPoints();
-    } catch (err) {
-        console.error('Error during monthly points reset:', err);
-    }
-}, {
-    timezone: 'Asia/Singapore'
-});
-
-// Layouts for /status command
-const OPEN_LAYOUT = `_ _
-     <:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666> 
-        
-        *** shoppe  ιs  now  open ***  <:013:1567871239828013056> 
--# _ _          reαdy to process ur orders !
-
-    <:026:1567871727222923274>  αll  ordιes  wιll  be  proccessed  wtd 
-    <:026:1567871727222923274>  don't ƒorget to vouch wιthιin  12  hrs 
-    <:026:1567871727222923274>  reαd αnd understαnd our rules  pls !
-    <:026:1567871727222923274>  tιckettes open for todαy. thank u sm
-~~                                                                                    ~~     
-> -# _ _     <@&1507222001972940861>     <:010:1567870609118199869>     <#1507271610837762170>`;
-
-const CLOSED_LAYOUT = `_ _
-     <:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666><:bannercoastal:1567737306545135666> 
-        
-        *** shoppe ιs now closed ***  <:019:1567871485643595897>
--# _ _           tιme to rest wιth the wαves !
-
-    <:026:1567871727222923274>  αll ordιes wιll be proccessed tmrw
-    <:026:1567871727222923274>  don't ƒorget to vouch wιthιin 12 hrs 
-    <:026:1567871727222923274>  reαd αnd understαnd our rules pls!
-    <:026:1567871727222923274>  tιckettes open for those who'll waιt
-~~                                                                                    ~~     
-> -# _ _     <@&1507222001972940861>     <:010:1567870609118199869>     <#1507271610837762170>`;
+function hasRsOrStaffRole(interaction) {
+    const roles = interaction.member?.roles?.cache;
+    return Boolean(roles?.has(RS_ROLE_ID) || roles?.has(STAFF_ROLE_ID));
+}
 
 // -------------------------------------------------------------
-// 4. DISCORD CLIENT & SLASH COMMAND REGISTRATION
+// 4. COMMAND DEFINITIONS & HANDLERS (ORGANIZED PER COMMAND)
 // -------------------------------------------------------------
-const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 
-const commands = [
-    new SlashCommandBuilder()
+// --- /incentives ---
+const incentivesCommand = {
+    data: new SlashCommandBuilder()
         .setName('incentives')
         .setDescription('Log an incentive point entry'),
-    new SlashCommandBuilder()
+
+    calculatePoints(priceText, vouchLinkText) {
+        const match = priceText.replace(/,/g, '').match(/\d+(\.\d+)?/);
+        const price = match ? parseFloat(match[0]) : 0;
+
+        let basePoints = 0;
+        if (price >= 0 && price <= 51) basePoints = 1;
+        else if (price >= 52 && price <= 199) basePoints = 2;
+        else if (price >= 200 && price <= 299) basePoints = 5;
+        else if (price >= 300 && price <= 458) basePoints = 8;
+        else if (price >= 459) basePoints = 10;
+
+        const hasVouch = Boolean(
+            vouchLinkText &&
+            vouchLinkText.trim().length > 0 &&
+            vouchLinkText.trim().toLowerCase() !== 'none'
+        );
+        const totalAdded = basePoints + (hasVouch ? 1 : 0);
+
+        return { totalAdded, hasVouch };
+    },
+
+    async execute(interaction) {
+        if (!interaction.member?.roles?.cache?.has(RS_ROLE_ID)) {
+            return interaction.reply({
+                content: 'You do not have permission to use this command.',
+                flags: MessageFlags.Ephemeral
+            });
+        }
+
+        const modal = new ModalBuilder()
+            .setCustomId('incentives_modal')
+            .setTitle('Incentives Entry');
+
+        const itemInput = new TextInputBuilder()
+            .setCustomId('item_bought')
+            .setLabel('1. Item bought')
+            .setStyle(TextInputStyle.Short)
+            .setRequired(true);
+
+        const priceInput = new TextInputBuilder()
+            .setCustomId('price_paid')
+            .setLabel('2. Price paid (e.g. ₱200)')
+            .setStyle(TextInputStyle.Short)
+            .setRequired(true);
+
+        const vouchInput = new TextInputBuilder()
+            .setCustomId('vouch_link')
+            .setLabel('3. Vouch link (leave blank if none)')
+            .setStyle(TextInputStyle.Short)
+            .setRequired(false);
+
+        modal.addComponents(
+            new ActionRowBuilder().addComponents(itemInput),
+            new ActionRowBuilder().addComponents(priceInput),
+            new ActionRowBuilder().addComponents(vouchInput)
+        );
+
+        await interaction.showModal(modal);
+    },
+
+    async handleModal(interaction) {
+        const itemBought = interaction.fields.getTextInputValue('item_bought');
+        const pricePaid = interaction.fields.getTextInputValue('price_paid');
+        const vouchLink = interaction.fields.getTextInputValue('vouch_link');
+
+        const { totalAdded, hasVouch } = this.calculatePoints(pricePaid, vouchLink);
+        const newTotalPoints = await addPoints(interaction.user.id, totalAdded);
+
+        const vouchFormatted = hasVouch ? `[vouched](${vouchLink})` : 'none';
+
+        const embedDescription =
+`_ _
+            \` 、 \`     **reseller   points**     
+~~                                                             ~~
+⌒⌒    ${interaction.user}    <:hearty:1554781762813558804> ${itemBought}
+⌒⌒    ${pricePaid}  <:hearty:1554781762813558804> ${vouchFormatted}
+<:zz_blueheart3:1555584821529546752>    \` current pts \`     ꐚ     __**${newTotalPoints}**__
+~~                                                             ~~`;
+
+        const embed = new EmbedBuilder()
+            .setColor(PASTEL_BLUE)
+            .setDescription(embedDescription)
+            .setFooter({ text: getGMT8Timestamp() });
+
+        const targetChannel = await interaction.client.channels.fetch(TARGET_CHANNEL_ID).catch(() => null);
+        if (targetChannel) {
+            await targetChannel.send({ embeds: [embed] });
+            await interaction.reply({
+                content: `Incentives logged successfully in <#${TARGET_CHANNEL_ID}>!`,
+                flags: MessageFlags.Ephemeral
+            });
+        } else {
+            await interaction.reply({
+                content: `Submitted successfully, but target channel <#${TARGET_CHANNEL_ID}> was not found.`,
+                flags: MessageFlags.Ephemeral
+            });
+        }
+    }
+};
+
+// --- /track-points ---
+const trackPointsCommand = {
+    data: new SlashCommandBuilder()
         .setName('track-points')
         .setDescription('Check total points for a specific user')
-        .addUserOption(option => 
+        .addUserOption(option =>
             option.setName('user')
                 .setDescription('The user whose points you want to check')
                 .setRequired(true)
         ),
-    new SlashCommandBuilder()
+
+    async execute(interaction) {
+        if (!hasRsOrStaffRole(interaction)) {
+            return interaction.reply({
+                content: 'You do not have permission to use this command.',
+                flags: MessageFlags.Ephemeral
+            });
+        }
+
+        const targetUser = interaction.options.getUser('user', true);
+        const totalPoints = await getUserPoints(targetUser.id);
+
+        const description =
+`_ _
+\` user \` : ${targetUser}
+> currently has    :
+ꐚ      **${totalPoints}** points
+_ _`;
+
+        const embed = new EmbedBuilder()
+            .setColor(PASTEL_BLUE)
+            .setDescription(description)
+            .setFooter({ text: getGMT8Timestamp() });
+
+        await interaction.reply({ embeds: [embed] });
+    }
+};
+
+// --- /points-rank ---
+const pointsRankCommand = {
+    data: new SlashCommandBuilder()
         .setName('points-rank')
         .setDescription('View the top points leaderboard'),
-    new SlashCommandBuilder()
+
+    async execute(interaction) {
+        if (!hasRsOrStaffRole(interaction)) {
+            return interaction.reply({
+                content: 'You do not have permission to use this command.',
+                flags: MessageFlags.Ephemeral
+            });
+        }
+
+        const topUsers = await getTopPoints(10);
+        if (topUsers.length === 0) {
+            return interaction.reply({
+                content: 'No user points found in the database yet. Log some points using `/incentives` first!',
+                flags: MessageFlags.Ephemeral
+            });
+        }
+
+        const formattedRanks = topUsers.map((row, index) => {
+            const rankNum = index + 1;
+            return `\` ⌗ ${rankNum} \`  : <@${row.user_id}>\n-# <:dd_03:1556525798972981298>  with ${row.points} pts`;
+        }).join('\n\n');
+
+        const description =
+`_ _
+> <:links:1555857271446310923>    \` incentives rank \`  
+
+${formattedRanks}`;
+
+        const embed = new EmbedBuilder()
+            .setColor(PASTEL_BLUE)
+            .setDescription(description)
+            .setFooter({ text: getGMT8Timestamp() });
+
+        await interaction.reply({ embeds: [embed] });
+    }
+};
+
+// --- /status ---
+const statusCommand = {
+    OPEN_LAYOUT: `_ _
+#         [𝓒oastal  𝓒art](https://.gg/coastalcart) : ( open ) ༄
+-# _ _    <@&1533372358755221566>    will be here to assist you !
+~~                                                                              ~~
+               <@&1507222001972940861>    𝓢hop     𝓔ssentials    :
+               
+         <:hearty:1554781762813558804>    kindly read our shop [rules](https://discord.com/channels/1507214174084927498/1507219714131365898) always
+         <:hearty:1554781762813558804>    always __ask__ before creating a ticket
+         <:hearty:1554781762813558804>    always vouch your items for warranty!
+         <:hearty:1554781762813558804>    rude & rush buyers will not be entertained
+~~                                                                              ~~
+          <:zz_blueheart3:1555584821529546752>    **[ticket booth](https://discord.com/channels/1507214174084927498/1507271610837762170) **    ꕀ    to purchase
+          <:zz_blueheart3:1555584821529546752>    ** [vouch items](https://discord.com/channels/1507214174084927498/1507271897962778706)**    ꕀ    for warranty
+_ _`,
+
+    CLOSED_LAYOUT: `_ _
+#      [𝓒oastal  𝓒art](https://.gg/coastalcart) : ( closed ) ༄
+-# _ _    <@&1533372358755221566>    will serve you tomorrow !
+~~                                                                              ~~
+                 <@&1507222001972940861>    𝓢hop     𝓔ssentials    :
+                 
+         <:hearty:1554781762813558804>    kindly read our shop [rules](https://discord.com/channels/1507214174084927498/1507219714131365898) always
+         <:hearty:1554781762813558804>    always __ask__ before creating a ticket
+         <:hearty:1554781762813558804>    always vouch your items for warranty!
+         <:hearty:1554781762813558804>    rude & rush buyers will not be entertained
+~~                                                                              ~~
+          <:zz_blueheart3:1555584821529546752>    **[ticket booth](https://discord.com/channels/1507214174084927498/1507271610837762170) **    ꕀ    to purchase
+          <:zz_blueheart3:1555584821529546752>    ** [vouch items](https://discord.com/channels/1507214174084927498/1507271897962778706)**    ꕀ    for warranty
+_ _`,
+
+    data: new SlashCommandBuilder()
         .setName('status')
         .setDescription('Set shop status to open or closed')
         .addStringOption(option =>
@@ -256,14 +387,68 @@ const commands = [
                     { name: 'closed', value: 'closed' }
                 )
         ),
-    new SlashCommandBuilder()
+
+    async execute(interaction) {
+        if (!hasStaffRole(interaction)) {
+            return interaction.reply({
+                content: 'You do not have permission to use this command.',
+                flags: MessageFlags.Ephemeral
+            });
+        }
+
+        const state = interaction.options.getString('state', true);
+        const selectedLayout = state === 'open' ? this.OPEN_LAYOUT : this.CLOSED_LAYOUT;
+
+        await interaction.reply({
+            content: `Status set to **${state}**!`,
+            flags: MessageFlags.Ephemeral
+        });
+        await interaction.channel.send({ content: selectedLayout });
+    }
+};
+
+// --- /say ---
+const sayCommand = {
+    data: new SlashCommandBuilder()
         .setName('say')
         .setDescription('Send a custom pastel blue message')
-        .addStringOption(opt => 
+        .addStringOption(opt =>
             opt.setName('message')
-               .setDescription('Type the text/announcement you want the bot to send')
-               .setRequired(true)),
-    new SlashCommandBuilder()
+                .setDescription('Type the text/announcement you want the bot to send')
+                .setRequired(true)
+        ),
+
+    async execute(interaction) {
+        if (!hasStaffRole(interaction)) {
+            return interaction.reply({
+                content: 'You do not have permission to use this command.',
+                flags: MessageFlags.Ephemeral
+            });
+        }
+
+        const userMessage = interaction.options.getString('message', true);
+        const mentions = userMessage.match(/<@&?\d+>|@everyone|@here/g);
+        const contentPing = mentions ? mentions.join(' ') : null;
+
+        const embed = new EmbedBuilder()
+            .setColor(PASTEL_BLUE)
+            .setDescription(userMessage);
+
+        await interaction.reply({
+            content: 'Message sent successfully!',
+            flags: MessageFlags.Ephemeral
+        });
+        await interaction.channel.send({
+            content: contentPing,
+            embeds: [embed],
+            allowedMentions: { parse: ['roles', 'users', 'everyone'] }
+        });
+    }
+};
+
+// --- /reset-points ---
+const resetPointsCommand = {
+    data: new SlashCommandBuilder()
         .setName('reset-points')
         .setDescription('Reset reseller points for a user or everyone')
         .addStringOption(option =>
@@ -280,39 +465,50 @@ const commands = [
                 .setDescription('The user to reset (required if target is "Specific User")')
                 .setRequired(false)
         ),
-    new SlashCommandBuilder()
-        .setName('shop-bal')
-        .setDescription('Check your shop balance'),
-    new SlashCommandBuilder()
-        .setName('add-bal')
-        .setDescription('Add or remove shop balance from a user (Staff Only)')
-        .addUserOption(option =>
-            option.setName('buyer')
-                .setDescription('The user to update shop balance for')
-                .setRequired(true)
-        )
-        .addStringOption(option =>
-            option.setName('bal')
-                .setDescription('Choose whether to add or remove balance')
-                .setRequired(true)
-                .addChoices(
-                    { name: 'Add', value: 'add' },
-                    { name: 'Remove', value: 'remove' }
-                )
-        )
-        .addNumberOption(option =>
-            option.setName('amount')
-                .setDescription('The amount to add or remove')
-                .setRequired(true)
-        ),
-    new SlashCommandBuilder()
-        .setName('add-points')
-        .setDescription('Add or remove points from a reseller (Staff Only)')
-        .addUserOption(option =>
-            option.setName('buyer')
-                .setDescription('The reseller to update points for')
-                .setRequired(true)
-        )
+
+    async execute(interaction) {
+        if (!hasStaffRole(interaction)) {
+            return interaction.reply({
+                content: 'You do not have permission to use this command.',
+                flags: MessageFlags.Ephemeral
+            });
+        }
+
+        const targetType = interaction.options.getString('target', true);
+        const targetUser = interaction.options.getUser('user');
+
+        if (targetType === 'user' && !targetUser) {
+            return interaction.reply({
+                content: 'Please specify a user when selecting "Specific User".',
+                flags: MessageFlags.Ephemeral
+            });
+        }
+
+        if (targetType === 'all') {
+            await resetAllPoints();
+            const embed = new EmbedBuilder()
+                .setColor(PASTEL_BLUE)
+                .setDescription('` success ` : All reseller points have been reset to **0**.')
+                .setFooter({ text: getGMT8Timestamp() });
+
+            return interaction.reply({ embeds: [embed] });
+        }
+
+        await resetUserPoints(targetUser.id);
+        const embed = new EmbedBuilder()
+            .setColor(PASTEL_BLUE)
+            .setDescription(`\` success \` : Points for ${targetUser} have been reset to **0**.`)
+            .setFooter({ text: getGMT8Timestamp() });
+
+        return interaction.reply({ embeds: [embed] });
+    }
+};
+
+// --- /edit-points ---
+const editPointsCommand = {
+    data: new SlashCommandBuilder()
+        .setName('edit-points')
+        .setDescription('Add or remove points from a user (Staff only)')
         .addStringOption(option =>
             option.setName('action')
                 .setDescription('Choose whether to add or remove points')
@@ -322,17 +518,184 @@ const commands = [
                     { name: 'Remove', value: 'remove' }
                 )
         )
-        .addNumberOption(option =>
-            option.setName('amount')
-                .setDescription('The number of points to add or remove')
+        .addUserOption(option =>
+            option.setName('user')
+                .setDescription('The target user')
                 .setRequired(true)
         )
-].map(cmd => cmd.toJSON());
+        .addIntegerOption(option =>
+            option.setName('amount')
+                .setDescription('The number of points')
+                .setRequired(true)
+        ),
+
+    async execute(interaction) {
+        if (!hasStaffRole(interaction)) {
+            return interaction.reply({
+                content: 'You do not have permission to use this command.',
+                flags: MessageFlags.Ephemeral
+            });
+        }
+
+        const action = interaction.options.getString('action', true);
+        const targetUser = interaction.options.getUser('user', true);
+        const amount = interaction.options.getInteger('amount', true);
+
+        if (amount <= 0) {
+            return interaction.reply({
+                content: 'Please provide a valid point amount greater than 0.',
+                flags: MessageFlags.Ephemeral
+            });
+        }
+
+        const currentPoints = await getUserPoints(targetUser.id);
+        const newTotal = action === 'add'
+            ? await addPoints(targetUser.id, amount)
+            : await setPoints(targetUser.id, currentPoints - amount);
+
+        const actionText = action === 'add' ? `added **${amount}** to` : `removed **${amount}** from`;
+
+        const embed = new EmbedBuilder()
+            .setColor(PASTEL_BLUE)
+            .setDescription(`\` success \` : Successfully ${actionText} ${targetUser}.\n> New total: **${newTotal}** points`)
+            .setFooter({ text: getGMT8Timestamp() });
+
+        await interaction.reply({ embeds: [embed] });
+    }
+};
+
+// --- /warning ---
+const warningCommand = {
+    data: new SlashCommandBuilder()
+        .setName('warning')
+        .setDescription('Warn a user, add the warning role, DM them, and log to the warning channel')
+        .addUserOption(option =>
+            option.setName('user')
+                .setDescription('The user to warn')
+                .setRequired(true)
+        )
+        .addIntegerOption(option =>
+            option.setName('warns')
+                .setDescription('Number of warns')
+                .setRequired(true)
+                .setMinValue(1)
+        )
+        .addStringOption(option =>
+            option.setName('reason')
+                .setDescription('Reason for the warning')
+                .setRequired(true)
+        ),
+
+    buildEmbed(targetUser, warns, reason) {
+        const description = [
+            '_ _',
+            '      <:coastal_sorry:1584544629900968027>  ** you gained a warning! **',
+            `      \` user   \`   ${targetUser}`,
+            `      \` warns  \`   ${warns}`,
+            `      \` reason \`   ${reason}`,
+            '_ _',
+            '-# _ _   3+ warnings, pay **₱2** to remove role',
+            '_ _'
+        ].join('\n');
+
+        return new EmbedBuilder()
+            .setColor(PASTEL_BLUE)
+            .setDescription(description)
+            .setFooter({ text: getGMT8Timestamp() });
+    },
+
+    async execute(interaction) {
+        if (!hasStaffRole(interaction)) {
+            return interaction.reply({
+                content: 'You do not have permission to use this command.',
+                flags: MessageFlags.Ephemeral
+            });
+        }
+
+        const targetUser = interaction.options.getUser('user', true);
+        const warns = interaction.options.getInteger('warns', true);
+        const reason = interaction.options.getString('reason', true);
+
+        await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+        const embed = this.buildEmbed(targetUser, warns, reason);
+        const statusNotes = [];
+
+        // 1. Add warning role
+        try {
+            const member = await interaction.guild.members.fetch(targetUser.id);
+            await member.roles.add(WARN_ROLE_ID, `Warning (${warns}x): ${reason}`);
+            statusNotes.push(`Role <@&${WARN_ROLE_ID}> added.`);
+        } catch (err) {
+            console.error('Failed to add warning role:', err);
+            statusNotes.push('Could not add role (check bot role hierarchy / Manage Roles).');
+        }
+
+        // 2. Send embed to warning channel
+        try {
+            const warnChannel = await interaction.client.channels.fetch(WARNING_CHANNEL_ID);
+            if (!warnChannel || !warnChannel.isTextBased()) {
+                throw new Error('Warning channel not found or not text-based.');
+            }
+            await warnChannel.send({
+                content: `${targetUser}`,
+                embeds: [embed],
+                allowedMentions: { users: [targetUser.id] }
+            });
+            statusNotes.push(`Sent to <#${WARNING_CHANNEL_ID}>.`);
+        } catch (err) {
+            console.error('Failed to send warning to channel:', err);
+            statusNotes.push('Failed to send embed to warning channel.');
+        }
+
+        // 3. DM the user
+        try {
+            await targetUser.send({ embeds: [embed] });
+            statusNotes.push('DM sent.');
+        } catch (err) {
+            console.error('Failed to DM warned user:', err);
+            statusNotes.push('Could not DM user (DMs may be disabled).');
+        }
+
+        await interaction.editReply({
+            content: `Warning issued to ${targetUser}.\n• ${statusNotes.join('\n• ')}`
+        });
+    }
+};
+
+// Command Registry Map
+const commandModules = new Map([
+    [incentivesCommand.data.name, incentivesCommand],
+    [trackPointsCommand.data.name, trackPointsCommand],
+    [pointsRankCommand.data.name, pointsRankCommand],
+    [statusCommand.data.name, statusCommand],
+    [sayCommand.data.name, sayCommand],
+    [resetPointsCommand.data.name, resetPointsCommand],
+    [editPointsCommand.data.name, editPointsCommand],
+    [warningCommand.data.name, warningCommand],
+]);
+
+// -------------------------------------------------------------
+// 5. CLIENT, CRON JOBS & ROUTER
+// -------------------------------------------------------------
+const client = new Client({
+    intents: [
+        GatewayIntentBits.Guilds,
+        GatewayIntentBits.GuildMembers
+    ]
+});
+
+// Monthly auto-reset on the 1st day of every month at midnight GMT+8
+cron.schedule('0 0 1 * *', async () => {
+    console.log('Resetting all points for the new month...');
+    await resetAllPoints();
+}, {
+    timezone: 'Asia/Singapore'
+});
 
 client.once('ready', async () => {
     console.log(`Logged in as ${client.user.tag}`);
-    
-    // Rotating status setup
+
     const statuses = [
         'vouch within 12 hours!',
         'reɑd server rules ɑt ɑll times',
@@ -346,350 +709,30 @@ client.once('ready', async () => {
             status: 'online',
         });
         currentIndex = (currentIndex + 1) % statuses.length;
-    }, 10000); // Rotates every 10 seconds
+    }, 10000);
 
     const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
+    const body = Array.from(commandModules.values()).map(cmd => cmd.data.toJSON());
+
     try {
-        await rest.put(Routes.applicationCommands(client.user.id), { body: commands });
+        await rest.put(Routes.applicationCommands(client.user.id), { body });
         console.log('All slash commands registered globally!');
     } catch (err) {
         console.error('Error registering commands:', err);
     }
 });
 
-// -------------------------------------------------------------
-// 5. COMMAND HANDLERS
-// -------------------------------------------------------------
-
-async function handleSayCommand(interaction) {
-    if (!interaction.member.roles.cache.has(STAFF_ROLE_ID)) {
-        return interaction.reply({ content: 'You do not have permission to use this command.', ephemeral: true });
-    }
-
-    const userMessage = interaction.options.getString('message');
-    const mentions = userMessage.match(/<@&?\d+>|@everyone|@here/g);
-    const contentPing = mentions ? mentions.join(' ') : null;
-
-    const embed = new EmbedBuilder()
-        .setColor(PASTEL_BLUE)
-        .setDescription(userMessage);
-
-    await interaction.reply({ content: 'Message sent successfully!', ephemeral: true });
-    await interaction.channel.send({
-        content: contentPing,
-        embeds: [embed],
-        allowedMentions: { parse: ['roles', 'users', 'everyone'] }
-    });
-}
-
-async function handleResetPointsCommand(interaction) {
-    if (!interaction.member.roles.cache.has(STAFF_ROLE_ID)) {
-        return interaction.reply({ content: 'You do not have permission to use this command.', ephemeral: true });
-    }
-
-    const targetType = interaction.options.getString('target');
-    const targetUser = interaction.options.getUser('user');
-
-    if (targetType === 'user' && !targetUser) {
-        return interaction.reply({ 
-            content: 'Please specify a user when selecting "Specific User".', 
-            ephemeral: true 
-        });
-    }
-
-    if (targetType === 'all') {
-        await resetAllPoints();
-        const embed = new EmbedBuilder()
-            .setColor(PASTEL_BLUE)
-            .setDescription('` success ` : All reseller points have been reset to **0**.')
-            .setFooter({ text: getGMT8Timestamp() });
-
-        return interaction.reply({ embeds: [embed] });
-    } else {
-        await resetUserPoints(targetUser.id);
-        const embed = new EmbedBuilder()
-            .setColor(PASTEL_BLUE)
-            .setDescription(`\` success \` : Points for ${targetUser} have been reset to **0**.`)
-            .setFooter({ text: getGMT8Timestamp() });
-
-        return interaction.reply({ embeds: [embed] });
-    }
-}
-
-async function handleIncentivesCommand(interaction) {
-    if (!interaction.member.roles.cache.has(RS_ROLE_ID)) {
-        return interaction.reply({ content: 'You do not have permission to use this command.', ephemeral: true });
-    }
-
-    const modal = new ModalBuilder()
-        .setCustomId('incentives_modal')
-        .setTitle('Incentives Entry');
-
-    const itemInput = new TextInputBuilder()
-        .setCustomId('item_bought')
-        .setLabel('1. Item bought')
-        .setStyle(TextInputStyle.Short)
-        .setRequired(true);
-
-    const priceInput = new TextInputBuilder()
-        .setCustomId('price_paid')
-        .setLabel('2. Price paid (e.g. ₱200)')
-        .setStyle(TextInputStyle.Short)
-        .setRequired(true);
-
-    const vouchInput = new TextInputBuilder()
-        .setCustomId('vouch_link')
-        .setLabel('3. Vouch link (leave blank if none)')
-        .setStyle(TextInputStyle.Short)
-        .setRequired(false);
-
-    modal.addComponents(
-        new ActionRowBuilder().addComponents(itemInput),
-        new ActionRowBuilder().addComponents(priceInput),
-        new ActionRowBuilder().addComponents(vouchInput)
-    );
-
-    await interaction.showModal(modal);
-}
-
-async function handleTrackPointsCommand(interaction) {
-    const hasRsRole = interaction.member.roles.cache.has(RS_ROLE_ID);
-    const hasStaffRole = interaction.member.roles.cache.has(STAFF_ROLE_ID);
-
-    if (!hasRsRole && !hasStaffRole) {
-        return interaction.reply({ content: 'You do not have permission to use this command.', ephemeral: true });
-    }
-
-    const targetUser = interaction.options.getUser('user');
-    const totalPoints = await getUserPoints(targetUser.id);
-
-    const description = 
-`_ _
-\` user \` : ${targetUser}
-> currently has    :
-ꐚ      **${totalPoints}** points
-_ _`;
-
-    const embed = new EmbedBuilder()
-        .setColor(PASTEL_BLUE)
-        .setDescription(description)
-        .setFooter({ text: getGMT8Timestamp() });
-
-    await interaction.reply({ embeds: [embed] });
-}
-
-async function handlePointsRankCommand(interaction) {
-    const hasRsRole = interaction.member.roles.cache.has(RS_ROLE_ID);
-    const hasStaffRole = interaction.member.roles.cache.has(STAFF_ROLE_ID);
-
-    if (!hasRsRole && !hasStaffRole) {
-        return interaction.reply({ 
-            content: 'You do not have permission to use this command.', 
-            ephemeral: true 
-        });
-    }
-
-    const topUsers = await getTopPoints(10);
-
-    if (topUsers.length === 0) {
-        return interaction.reply({ 
-            content: 'No user points found in the database yet. Log some points using `/incentives` first!', 
-            ephemeral: true 
-        });
-    }
-
-    const rankNumbers = ['❶', '❷', '❸', '❹', '❺', '❻', '❼', '❽', '❾', '❿'];
-
-    const formattedRanks = topUsers.map((row, index) => {
-        const rankSymbol = rankNumbers[index] || `__${index + 1}__`;
-        return `    ${rankSymbol}    <@${row.user_id}>    **wιth:**    ${row.points}`;
-    }).join('\n');
-
-    const description = 
-`_ _
-        <:links:1555857271446310923>    rs points monthly rɑnking
--# _ _                                    rɑce with the wɑves . . .
-
-${formattedRanks}
-_ _`;
-
-    const embed = new EmbedBuilder()
-        .setColor(PASTEL_BLUE)
-        .setDescription(description)
-        .setFooter({ text: getGMT8Timestamp() });
-
-    await interaction.reply({ embeds: [embed] });
-}
-
-async function handleStatusCommand(interaction) {
-    const state = interaction.options.getString('state');
-    const selectedLayout = state === 'open' ? OPEN_LAYOUT : CLOSED_LAYOUT;
-
-    await interaction.reply({ content: `Status set to **${state}**!`, ephemeral: true });
-    await interaction.channel.send({ content: selectedLayout });
-}
-
-async function handleShopBalCommand(interaction) {
-    const balance = await getShopBalance(interaction.user.id);
-
-    const description = 
-`_ _
-            ℓoved, ${interaction.user} <:zz_blueheart3:1555584821529546752> 
--# hɑs ɑ totɑl ɑmount of: \` ₱ ${balance.toLocaleString()} \`
--# corɑls. use this to purchɑse items !
-_ _`;
-
-    const embed = new EmbedBuilder()
-        .setColor(PASTEL_BLUE)
-        .setDescription(description)
-        .setFooter({ text: getGMT8Timestamp() });
-
-    const row = new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-            .setCustomId('use_corals')
-            .setLabel('use your corɑls?')
-            .setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder()
-            .setCustomId('save_reefs')
-            .setLabel('nope. sɑve the reefs!')
-            .setStyle(ButtonStyle.Secondary)
-    );
-
-    await interaction.reply({ embeds: [embed], components: [row] });
-}
-
-async function handleAddBalCommand(interaction) {
-    if (!interaction.member.roles.cache.has(STAFF_ROLE_ID)) {
-        return interaction.reply({ content: 'You do not have permission to use this command.', ephemeral: true });
-    }
-
-    const targetUser = interaction.options.getUser('buyer');
-    const actionType = interaction.options.getString('bal'); // 'add' or 'remove'
-    const amount = interaction.options.getNumber('amount');
-
-    const modifier = actionType === 'add' ? amount : -amount;
-    const newBalance = await updateShopBalance(targetUser.id, modifier);
-
-    const embed = new EmbedBuilder()
-        .setColor(PASTEL_BLUE)
-        .setDescription(`\` success \` : Successfully ${actionType === 'add' ? 'added' : 'removed'} ₱${amount.toLocaleString()} ${actionType === 'add' ? 'to' : 'from'} ${targetUser}.\n\` new balance \` : **₱ ${newBalance.toLocaleString()}**`)
-        .setFooter({ text: getGMT8Timestamp() });
-
-    await interaction.reply({ embeds: [embed], ephemeral: true });
-}
-
-async function handleAddPointsCommand(interaction) {
-    if (!interaction.member.roles.cache.has(STAFF_ROLE_ID)) {
-        return interaction.reply({ content: 'You do not have permission to use this command.', ephemeral: true });
-    }
-
-    const targetUser = interaction.options.getUser('buyer');
-    const actionType = interaction.options.getString('action'); // 'add' or 'remove'
-    const amount = interaction.options.getNumber('amount');
-
-    const modifier = actionType === 'add' ? amount : -amount;
-    const newTotalPoints = await addPoints(targetUser.id, modifier);
-
-    const embed = new EmbedBuilder()
-        .setColor(PASTEL_BLUE)
-        .setDescription(`\` success \` : Successfully ${actionType === 'add' ? 'added' : 'removed'} ${amount} point(s) ${actionType === 'add' ? 'to' : 'from'} ${targetUser}.\n\` new total \` : **${newTotalPoints} points**`)
-        .setFooter({ text: getGMT8Timestamp() });
-
-    await interaction.reply({ embeds: [embed], ephemeral: true });
-}
-
-async function handleIncentivesModal(interaction) {
-    const itemBought = interaction.fields.getTextInputValue('item_bought');
-    const pricePaid = interaction.fields.getTextInputValue('price_paid');
-    const vouchLink = interaction.fields.getTextInputValue('vouch_link');
-
-    const { totalAdded, hasVouch } = calculatePoints(pricePaid, vouchLink);
-    const newTotalPoints = await addPoints(interaction.user.id, totalAdded);
-
-    const vouchFormatted = (hasVouch && vouchLink.startsWith('http')) 
-        ? `[vouched](${vouchLink})` 
-        : (hasVouch ? `[vouched](${vouchLink})` : 'vouched');
-
-    const embedDescription = 
-`_ _
-  ⤹   ⸝⸝   ˚  rs ιncentιves   ✦
-
--# _ _    𓂅    ${interaction.user}    **bought:**    ${itemBought}
--# _ _  𓂅     ${pricePaid}    <:zz_blueheart3:1555584821529546752>     ${vouchFormatted}
->    <:locket:1560692689513746487>    __points__ logged : \` ${totalAdded} \`
-_ _`;
-
-    const embed = new EmbedBuilder()
-        .setColor(PASTEL_BLUE)
-        .setDescription(embedDescription)
-        .setFooter({ text: getGMT8Timestamp() });
-
-    // Send copy to primary target channel
-    const targetChannel = await interaction.client.channels.fetch(TARGET_CHANNEL_ID).catch(() => null);
-    if (targetChannel) {
-        await targetChannel.send({ embeds: [embed] });
-    }
-
-    // Send copy to private log channel
-    const logChannel = await interaction.client.channels.fetch(LOG_CHANNEL_ID).catch(() => null);
-    if (logChannel) {
-        await logChannel.send({ embeds: [embed] });
-    }
-
-    await interaction.reply({ content: `Incentives logged successfully in <#${TARGET_CHANNEL_ID}>!`, ephemeral: true });
-}
-
-// -------------------------------------------------------------
-// 6. MAIN INTERACTION ROUTER
-// -------------------------------------------------------------
 client.on('interactionCreate', async (interaction) => {
     if (interaction.isChatInputCommand()) {
-        switch (interaction.commandName) {
-            case 'say':
-                return handleSayCommand(interaction);
-            case 'reset-points':
-                return handleResetPointsCommand(interaction);
-            case 'incentives':
-                return handleIncentivesCommand(interaction);
-            case 'track-points':
-                return handleTrackPointsCommand(interaction);
-            case 'points-rank':
-                return handlePointsRankCommand(interaction);
-            case 'status':
-                return handleStatusCommand(interaction);
-            case 'shop-bal':
-                return handleShopBalCommand(interaction);
-            case 'add-bal':
-                return handleAddBalCommand(interaction);
-            case 'add-points':
-                return handleAddPointsCommand(interaction);
-        }
-    }
-
-    if (interaction.isButton()) {
-        if (interaction.customId === 'use_corals') {
-            return interaction.reply({ content: 'ping stɑffs in your ticket to use your bɑlɑnce !', ephemeral: true });
-        }
-        if (interaction.customId === 'save_reefs') {
-            const disabledRow = new ActionRowBuilder().addComponents(
-                new ButtonBuilder()
-                    .setCustomId('use_corals')
-                    .setLabel('use your corɑls?')
-                    .setStyle(ButtonStyle.Secondary)
-                    .setDisabled(true),
-                new ButtonBuilder()
-                    .setCustomId('save_reefs')
-                    .setLabel('nope. sɑve the reefs!')
-                    .setStyle(ButtonStyle.Secondary)
-                    .setDisabled(true)
-            );
-            return interaction.update({ components: [disabledRow] });
+        const command = commandModules.get(interaction.commandName);
+        if (command) {
+            return command.execute(interaction);
         }
     }
 
     if (interaction.isModalSubmit()) {
         if (interaction.customId === 'incentives_modal') {
-            return handleIncentivesModal(interaction);
+            return incentivesCommand.handleModal(interaction);
         }
     }
 });
